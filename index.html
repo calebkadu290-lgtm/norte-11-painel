@@ -121,7 +121,11 @@ document.getElementById("loginBtn").onclick=async()=>{
 
 document.getElementById("logoutBtn").onclick=()=>auth.signOut();
 
-auth.getRedirectResult().catch(e=>showError(e.message));
+auth.getRedirectResult().then(result=>{
+ console.log("Resultado do login:", result);
+}).catch(e=>{
+ showError("ERRO FIREBASE: "+e.code+" - "+e.message);
+});
 
 auth.onAuthStateChanged(async user=>{
  if(stopProducts) stopProducts();
