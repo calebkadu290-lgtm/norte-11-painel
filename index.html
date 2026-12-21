@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NORTE 11 | Controle</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101010;color:#fff;font-family:Arial,sans-serif;padding:20px}
+header{border-bottom:1px solid #333;padding-bottom:15px}
+h1{letter-spacing:3px;margin-bottom:5px}
+h2{font-size:18px;margin-top:25px}
+.card{background:#1c1c1c;padding:16px;border-radius:12px;margin:12px 0}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:#222;padding:15px;border-radius:10px}
+.stat small{color:#aaa}
+.stat strong{display:block;font-size:20px;margin-top:8px}
+button,input,select{width:100%;padding:13px;border:0;border-radius:8px;margin:6px 0;font-size:15px}
+button{background:#fff;color:#111;font-weight:bold}
+input,select{background:#292929;color:white;border:1px solid #444}
+.item{border-bottom:1px solid #333;padding:12px 0}
+.muted{color:#aaa;font-size:13px}
+.green{color:#65dc8b}
+.hidden{display:none}
+</style>
+</head>
+<body>
+
+<header>
+<h1>NORTE 11</h1>
+<div class="muted">PAINEL DE CONTROLE</div>
+</header>
+
+<div id="login" class="card">
+<h2>Acesso restrito</h2>
+<p class="muted">Entre com sua conta Google autorizada.</p>
+<button id="loginBtn">Entrar com Google</button>
+<p id="error" class="muted"></p>
+</div>
+
+<main id="app" class="hidden">
+<div class="card">
+<div class="muted">Bem-vindo</div>
+<strong id="userEmail"></strong>
+<button id="logoutBtn">Sair</button>
+</div>
+
+<div class="stats">
+<div class="stat"><small>Peças em estoque</small><strong id="stock">0</strong></div>
+<div class="stat"><small>Faturamento</small><strong id="revenue">R$ 0,00</strong></div>
+<div class="stat"><small>Lucro bruto</small><strong id="profit" class="green">R$ 0,00</strong></div>
+<div class="stat"><small>Capital recuperado</small><strong id="capital">R$ 0,00</strong></div>
+</div>
+
+<h2>Estoque</h2>
+<div id="products" class="card">Carregando...</div>
+
+<h2>Registrar venda</h2>
+<div class="card">
+<select id="productSelect"></select>
+<input id="quantity" type="number" min="1" value="1" placeholder="Quantidade">
+<button id="sellBtn">Registrar venda</button>
+<p id="saleMessage" class="muted"></p>
+</div>
+
+<h2>Histórico de vendas</h2>
+<div class="card">
+<div id="history">Nenhuma venda registrada.</div>
+<button id="exportBtn">Exportar vendas CSV</button>
+</div>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyB2hfuKxQT82LoFiyfmvukWKPokz0Mu0XU",
+  authDomain: "norte-11-35806.firebaseapp.com",
+  projectId: "norte-11-35806",
+  storageBucket: "norte-11-35806.firebasestorage.app",
+  messagingSenderId: "787005238881",
+  appId: "1:787005238881:web:469f433da205253887c420"
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+const allowedEmail = "calebkadu290@gmail.com";
+
+const initialProducts = [
+ ["Calças retas",8,45,89],
+ ["Baggy azul-claro",1,100,149],
+ ["Shorts moletom",5,50,60],
+ ["Shorts esportivos",6,40,49],
+ ["Shorts de linho",5,50,80],
+ ["Moletons",5,70,99],
+ ["Camisas oversized",7,50,110]
+];
+
+let products = [];
+let sales = [];
+let stopProducts = null;
+let stopSales = null;
+
+const money = n => Number(n || 0).toLocaleString("pt-BR",{
+ style:"currency",currency:"BRL"
+});
+
+function showError(message){
+ document.getElementById("error").textContent=message;
+}
+
+document.getElementById("loginBtn").onclick=()=>{
+ auth.signInWithRedirect(new firebase.auth.GoogleAuthProvider());
+};
+
+document.getElementById("logoutBtn").onclick=()=>auth.signOut();
+
+auth.getRedirectResult().catch(e=>showError(e.message));
+
+auth.onAuthStateChanged(async user=>{
+ if(stopProducts) stopProducts();
+ if(stopSales) stopSales();
+
+ if(!user){
+  document.getElementById("login").classList.remove("hidden");
+  document.getElementById("app").classList.add("hidden");
+  return;
+ }
+
+ if(user.email.toLowerCase()!==allowedEmail){
+  await auth.signOut();
+  showError("Esta conta Google não tem autorização.");
+  return;
+ }
+
+ document.getElementById("login").classList.add("hidden");
+ document.getElementById("app").classList.remove("hidden");
+ document.getElementById("userEmail").textContent=user.email;
+
+ const base=db.collection("users").doc(user.uid);
+ const productRef=base.collection("products");
+ const salesRef=base.collection("sales");
+
+ stopProducts=productRef.onSnapshot(async snap=>{
+  if(snap.empty){
+   const batch=db.batch();
+   initialProducts.forEach(p=>{
+    const ref=productRef.doc();
+    batch.set(ref,{name:p[0],stock:p[1],cost:p[2],price:p[3]});
+   });
+   await batch.commit();
+   return;
+  }
+  products=snap.docs.map(d=>({id:d.id,...d.data()}));
+  render();
+ },e=>alert("Erro ao carregar estoque: "+e.message));
+
+ stopSales=salesRef.orderBy("createdAt","desc").onSnapshot(snap=>{
+  sales=snap.docs.map(d=>({id:d.id,...d.data()}));
+  render();
+ },e=>alert("Erro ao carregar vendas: "+e.message));
+});
+
+function render(){
+ const totalStock=products.reduce((s,p)=>s+Number(p.stock),0);
+ const revenue=sales.reduce((s,v)=>s+v.total,0);
+ const capital=sales.reduce((s,v)=>s+v.costTotal,0);
+ const profit=revenue-capital;
+
+ document.getElementById("stock").textContent=totalStock;
+ document.getElementById("revenue").textContent=money(revenue);
+ document.getElementById("capital").textContent=money(capital);
+ document.getElementById("profit").textContent=money(profit);
+
+ document.getElementById("products").innerHTML=products.map(p=>
+  `<div class="item"><strong>${p.name}</strong>
+  <div class="muted">Estoque: ${p.stock} peças</div>
+  <div class="muted">Custo: ${money(p.cost)} | Venda: ${money(p.price)}</div></div>`
+ ).join("");
+
+ document.getElementById("productSelect").innerHTML=
+  products.map(p=>`<option value="${p.id}">${p.name} (${p.stock} disponíveis)</option>`).join("");
+
+ document.getElementById("history").innerHTML=sales.length?
+  sales.map(v=>`<div class="item"><strong>${v.name}</strong>
+  <div class="muted">${v.quantity} peça(s) • ${money(v.total)}</div>
+  <div class="muted">Capital: ${money(v.costTotal)} • Lucro: ${money(v.total-v.costTotal)}</div></div>`).join("")
+  :"Nenhuma venda registrada.";
+}
+
+document.getElementById("sellBtn").onclick=async()=>{
+ const user=auth.currentUser;
+ const id=document.getElementById("productSelect").value;
+ const qty=Number(document.getElementById("quantity").value);
+ const msg=document.getElementById("saleMessage");
+
+ if(!user || !id || !Number.isInteger(qty) || qty<1){
+  msg.textContent="Informe uma quantidade válida.";
+  return;
+ }
+
+ const base=db.collection("users").doc(user.uid);
+ const productRef=base.collection("products").doc(id);
+ const saleRef=base.collection("sales").doc();
+
+ try{
+  await db.runTransaction(async tx=>{
+   const snap=await tx.get(productRef);
+   if(!snap.exists) throw new Error("Produto não encontrado.");
+   const p=snap.data();
+   if(p.stock<qty) throw new Error("Estoque insuficiente.");
+
+   const total=p.price*qty;
+   const costTotal=p.cost*qty;
+
+   tx.update(productRef,{stock:p.stock-qty});
+   tx.set(saleRef,{
+    name:p.name,quantity:qty,total,costTotal,
+    createdAt:firebase.firestore.FieldValue.serverTimestamp()
+   });
+  });
+
+  msg.textContent="Venda registrada com sucesso!";
+  document.getElementById("quantity").value=1;
+ }catch(e){
+  msg.textContent=e.message;
+ }
+};
+
+document.getElementById("exportBtn").onclick=()=>{
+ const rows=[["Produto","Quantidade","Faturamento","Capital","Lucro"]];
+ sales.forEach(v=>rows.push([
+  v.name,v.quantity,v.total,v.costTotal,v.total-v.costTotal
+ ]));
+ const csv=rows.map(r=>r.join(";")).join("\n");
+ const blob=new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement("a");
+ a.href=url;a.download="vendas-norte11.csv";a.click();
+ URL.revokeObjectURL(url);
+};
+</script>
+</body>
+</html>
+
+HTML
